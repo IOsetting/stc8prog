@@ -22,6 +22,7 @@
 #include <ctype.h>
 #include "stc8db.h"
 #include "userial.h"
+#include "irc.h"
 
 /* OS-abstract serial instance */
 extern userial_t serial;
@@ -46,12 +47,19 @@ typedef unsigned short WORD;
  * @brief detect chip
  * @param recv          - [out] chip detect data destination
  * @param retry_count   - [in] handshake retry count
+ * @param recv_len      - [out] optional received payload length
  * 
  * @return              - 0 if chip detected,
  *                        error code otherwise
  */ 
 extern int32_t chip_detect(uint8_t * restrict const recv,
-                           const uint16_t retry_count);
+                           const uint16_t retry_count,
+                           int *recv_len);
+
+extern void chip_print_info(const stc_model_t *model,
+                            const stc_protocol_t *protocol,
+                            const uint8_t *info,
+                            int info_len);
 
 extern void set_debug(uint8_t val);
 extern int baudrate_set(const stc_protocol_t * stc_protocol, unsigned int speed, uint8_t *recv);

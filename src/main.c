@@ -32,6 +32,9 @@
 
 #define FLAG_DEBUG  (1U << 0)
 #define FLAG_ERASE  (1U << 1)
+#define FLAG_INFO   (1U << 2)
+
+#define DEFAULT_TRIM_TOLERANCE_PCT   1.0
 
 /* retry reset chip, if it not responce after reset cycle */
 #define RESET_RETRY_COUNT           3
@@ -42,6 +45,9 @@
 /* length of the array containing the args of the reset cmd */
 #define LEN_RESET_ARGS 32
 
+#define OPT_IRC_MODE                 1000
+#define OPT_IRC_FREQ                 1001
+
 static const struct option options[] = {
     {"help",        no_argument,        0,  'h'},
     {"port",        required_argument,  0,  'p'},
@@ -49,10 +55,42 @@ static const struct option options[] = {
     {"reset",       required_argument,  0,  'r'},
     {"flash",       required_argument,  0,  'f'},
     {"erase",       no_argument,        0,  'e'},
-    {"debug",       no_argument,        0,  'e'},
+    {"info",        no_argument,        0,  'i'},
+    {"irc-mode",    required_argument,  0,  OPT_IRC_MODE},
+    {"irc-freq",    required_argument,  0,  OPT_IRC_FREQ},
+    {"trim-tol",    required_argument,  0,  't'},
+    {"debug",       no_argument,        0,  'd'},
     {"version",     no_argument,        0,  'v'},
     { }, /* NULL */
 };
+
+static uint32_t parse_freq_hz(const char *str)
+{
+    char *endptr = NULL;
+    double val = strtod(str, &endptr);
+    if (endptr == str || val <= 0.0) {
+        return 0;
+    }
+    if (*endptr == 'M' || *endptr == 'm') {
+        val *= 1000000.0;
+        endptr++;
+        if (strncasecmp(endptr, "Hz", 2) == 0) {
+            endptr += 2;
+        }
+    } else if (*endptr == 'K' || *endptr == 'k') {
+        val *= 1000.0;
+        endptr++;
+        if (strncasecmp(endptr, "Hz", 2) == 0) {
+            endptr += 2;
+        }
+    } else if (strncasecmp(endptr, "Hz", 2) == 0) {
+        endptr += 2;
+    }
+    if (*endptr != '\0') {
+        return 0;
+    }
+    return (uint32_t)(val + 0.5);
+}
 
 static void usage(void)
 {
@@ -64,6 +102,10 @@ static void usage(void)
     printf("  -r, --reset <cmd> [args] ;    command to perform reset or power cycle\n");
     printf("  -f, --flash <file>            flash chip with data from hex file\n");
     printf("  -e, --erase                   erase the entire chip\n");
+    printf("  -i, --info                    detect chip, display full info and exit\n");
+    printf("      --irc-mode <mode>         set IRC mode: last, preset, trim\n");
+    printf("      --irc-freq <freq>         target IRC frequency (e.g. 24000000, 24M, 11.0592M)\n");
+    printf("  -t, --trim-tol <pct>          max dynamic trim error percent (default: %.1f)\n", DEFAULT_TRIM_TOLERANCE_PCT);
     printf("  -d, --debug                   enable debug output\n");
     printf("  -v, --version                 display version information\n");
     printf("\n");
@@ -100,7 +142,8 @@ static void version(void)
 static int32_t invite_mcu(const uint32_t reset_time,
 			  char* const reset_cmd,
 			  char* const reset_args[],
-                          uint8_t* restrict const recv)
+                          uint8_t* restrict const recv,
+                          int *recv_len)
 {
     if(0 < reset_time)
     {
@@ -111,7 +154,7 @@ static int32_t invite_mcu(const uint32_t reset_time,
             usleep((unsigned int)reset_time * 1000);
             serial.dtr_set(&serial, false);
             printf("Waiting for MCU: ");
-            const int detected = chip_detect(recv, CHIP_DETECT_RST_TRYCOUNT);
+            const int detected = chip_detect(recv, CHIP_DETECT_RST_TRYCOUNT, recv_len);
             if(0 == detected)
             {
                 return 0;
@@ -137,7 +180,7 @@ static int32_t invite_mcu(const uint32_t reset_time,
         } else {
             printf("Waiting for MCU, please cycle power: ");
         }
-        const int detected = chip_detect(recv, CHIP_DETECT_WAIT_TRYCOUNT);
+        const int detected = chip_detect(recv, CHIP_DETECT_WAIT_TRYCOUNT, recv_len);
         return detected;
     }
 }
@@ -152,17 +195,28 @@ int main(int argc, char *const argv[])
     char *reset_args[LEN_RESET_ARGS];
     char *file = NULL;
     char *port = DEFAULTS_PORT;
-    int ret, hex_size;
-    char arg;
+    int ret, hex_size = 0, info_len = 0;
+    int arg;
     const stc_model_t *stc_model;
     const stc_protocol_t *stc_protocol;
-    uint8_t *recv = (uint8_t [255]){};
-    uint16_t chip_code, chip_version, chip_minor_version, chip_stepping;
-    uint32_t chip_fosc;
+    uint8_t recv[255] = {0};
+    uint8_t info[255] = {0};
+    uint16_t chip_code;
+    uint8_t chip_version, chip_minor_version;
+    irc_config_t irc_cfg = {
+        .mode = IRC_MODE_NONE,
+        .target_freq = 0,
+        .adjusted_freq = 0,
+        .irtrim = 0,
+        .ircband = 0,
+        .clkdiv = 1,
+        .error_pct = 0.0,
+        .max_error_pct = DEFAULT_TRIM_TOLERANCE_PCT,
+    };
 
     /** No buffer, disable buffering on stdout  */
     setbuf(stdout, NULL);
-    while ((arg = getopt_long(argc, argv, "p:r:s:f:edhv", options, NULL)) != -1) {
+    while ((arg = getopt_long(argc, argv, "p:r:s:f:t:eidhv", options, NULL)) != -1) {
         switch (arg) {
             case 'p':
                 port = optarg;
@@ -199,6 +253,35 @@ int main(int argc, char *const argv[])
             case 'e':
                 flags |= FLAG_ERASE;
                 break;
+            case 'i':
+                flags |= FLAG_INFO;
+                break;
+            case OPT_IRC_MODE:
+                if (strcmp(optarg, "last") == 0) {
+                    irc_cfg.mode = IRC_MODE_LAST;
+                } else if (strcmp(optarg, "preset") == 0) {
+                    irc_cfg.mode = IRC_MODE_PRESET;
+                } else if (strcmp(optarg, "trim") == 0) {
+                    irc_cfg.mode = IRC_MODE_TRIM;
+                } else {
+                    printf("Invalid IRC mode '%s' (expected: last, preset, trim)\n", optarg);
+                    exit(1);
+                }
+                break;
+            case OPT_IRC_FREQ:
+                irc_cfg.target_freq = parse_freq_hz(optarg);
+                if (irc_cfg.target_freq == 0) {
+                    printf("Invalid IRC frequency '%s'\n", optarg);
+                    exit(1);
+                }
+                break;
+            case 't':
+                irc_cfg.max_error_pct = strtod(optarg, NULL);
+                if (irc_cfg.max_error_pct < 0.0) {
+                    printf("Invalid trim tolerance '%s'\n", optarg);
+                    exit(1);
+                }
+                break;
             case 'd':
                 flags |= FLAG_DEBUG;
                 break;
@@ -213,10 +296,17 @@ int main(int argc, char *const argv[])
     if (argc < 2)
         usage();
 
+    if ((irc_cfg.mode == IRC_MODE_PRESET || irc_cfg.mode == IRC_MODE_TRIM) &&
+        irc_cfg.target_freq == 0) {
+        printf("IRC mode '%s' requires --irc-freq <freq>\n",
+               irc_cfg.mode == IRC_MODE_PRESET ? "preset" : "trim");
+        exit(1);
+    }
+
     if (flags & FLAG_DEBUG)
         set_debug(true);
 
-    if (file)
+    if (file && !(flags & FLAG_INFO))
     {
         printf("Loading hex file: ");
         if ((hex_size = load_hex_file(file)) < 0)
@@ -240,7 +330,7 @@ int main(int argc, char *const argv[])
         exit(1);
     }
 
-    const int32_t invite_res = invite_mcu(reset_time, reset_cmd, reset_args, recv);
+    const int32_t invite_res = invite_mcu(reset_time, reset_cmd, reset_args, recv, &info_len);
     if(0 == invite_res)
     {
         printf("\e[32mdetected\e[0m\n");
@@ -251,51 +341,41 @@ int main(int argc, char *const argv[])
         exit(1);        
     }
 
+    memcpy(info, recv, (size_t)(info_len > 0 && info_len <= (int)sizeof(info) ? info_len : (int)sizeof(info)));
+
     /** chip model */
-    chip_code = *(recv + 20);
-    chip_code = (chip_code << 8) + *(recv + 21);
+    chip_code = *(info + 20);
+    chip_code = (chip_code << 8) + *(info + 21);
     stc_model = model_lookup(chip_code);
-    if (stc_model)
-    {
-        printf("MCU type: \e[32m%s\e[0m\n", stc_model->name);
-    }
-    else
+    if (!stc_model)
     {
         printf("MCU type: \e[31munknown code: %04x\e[0m\n", chip_code);
         exit(1);
     }
     /** chip protocol */
     stc_protocol = protocol_lookup(stc_model->protocol);
-    if (stc_protocol)
-    {
-        printf("Protocol: \e[32m%s\e[0m\n", stc_protocol->name);
-    }
-    else
+    if (!stc_protocol)
     {
         printf("Protocol: \e[31munsupported protocol: %04x\e[0m\n", stc_model->protocol);
         exit(1);
     }
 
-    /** f/w version */
-    chip_version = *(recv + 17);
-    chip_stepping = *(recv + 18);
-    chip_minor_version = *(recv + 22);
-    printf("F/W version: \e[32m%d.%d.%d%c\e[0m\n", 
-        chip_version >> 4, chip_version & 0x0F, chip_minor_version & 0x0F, chip_stepping);
+    chip_version = info[17];
+    chip_minor_version = info[22];
 
-    /** chip fosc */
-    chip_fosc = (*(recv + stc_protocol->info_pos_fosc) << 24) 
-            + (*(recv + stc_protocol->info_pos_fosc + 1) << 16) 
-            + (*(recv + stc_protocol->info_pos_fosc + 2) << 8) 
-            + *(recv + stc_protocol->info_pos_fosc + 3);
-    printf("IRC frequency(Hz): ");
-    if (chip_fosc == 0xffffffff)
+    chip_print_info(stc_model, stc_protocol, info, info_len);
+
+    if (flags & FLAG_INFO)
     {
-        printf("\e[32munadjusted\e[0m\n");
+        return 0;
     }
-    else
+
+    if (irc_cfg.mode != IRC_MODE_NONE)
     {
-        printf("\e[32m%u\e[0m\n", chip_fosc);
+        if (irc_adjust(stc_protocol, info, info_len, chip_version, chip_minor_version, &irc_cfg) != 0)
+        {
+            exit(1);
+        }
     }
 
     printf("Switching to \e[32m%d\e[0m baud, chip: ", speed);
@@ -350,11 +430,27 @@ int main(int argc, char *const argv[])
         if ((ret = flash_write(stc_protocol, hex_size)) != 0)
         {
             printf("failed\n");
+            exit(1);
         }
         else
         {
             printf("\e[32mdone\e[0m\n");
         }
     }
+
+    if (irc_cfg.mode != IRC_MODE_NONE)
+    {
+        printf("Writing IRC options: ");
+        if ((ret = irc_options_write(stc_protocol, info, info_len, &irc_cfg)) != 0)
+        {
+            printf("\e[31mfailed\e[0m\n");
+            exit(1);
+        }
+        else
+        {
+            printf("\e[32mdone\e[0m\n");
+        }
+    }
+
     return 0;
 }
