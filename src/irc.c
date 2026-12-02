@@ -87,6 +87,9 @@ void irc_print_presets(const stc_protocol_t *protocol,
         }
     }
     if (printed_header) {
+        if (protocol->id == PROTOCOL_STC8GH && info_len > 0x32) {
+            printf(" (band_map[0x32]=0x%02X)", info[0x32]);
+        }
         printf("\n");
     }
 }
@@ -553,7 +556,14 @@ int irc_adjust(const stc_protocol_t *stc_protocol,
                 cfg->adjusted_freq = tbl[i].freq / (uint32_t)div;
                 if (stc_protocol->id == PROTOCOL_STC8GH) {
                     if (chip_version >= 0x74) {
-                        cfg->ircband = (tbl[i].freq >= 35000000U) ? 0x30 : 0x20;
+                        int has_band_map = (chip_version > 0x74) ||
+                                           (chip_version == 0x74 && (chip_minor_version & 0x0f) >= 0x08);
+                        if (has_band_map && i >= 2 && info_len > 0x32) {
+                            uint8_t mask = (uint8_t)(1U << (i - 2));
+                            cfg->ircband = (info[0x32] & mask) ? 0x30 : 0x20;
+                        } else {
+                            cfg->ircband = (tbl[i].freq >= 35000000U) ? 0x30 : 0x20;
+                        }
                     } else {
                         cfg->ircband = (tbl[i].freq >= 27000000U) ? 0x80 : 0x00;
                     }
