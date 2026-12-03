@@ -41,12 +41,14 @@ void set_debug(uint8_t val)
  * @brief detect chip
  * @param recv          - [out] chip detect data destination
  * @param retry_count   - [in] handshake retry count
+ * @param recv_len      - [out] optional received payload length
  * 
  * @return              - 0 if chip detected,
  *                        error code otherwise
  */ 
 int32_t chip_detect(uint8_t * restrict const recv,
-                    const uint16_t retry_count)
+                    const uint16_t retry_count,
+                    int *recv_len)
 {
     uint16_t count;
     int ret;
@@ -61,6 +63,9 @@ int32_t chip_detect(uint8_t * restrict const recv,
 #endif
             continue;
         } else if (*recv == 0x50) {
+            if (recv_len) {
+                *recv_len = ret;
+            }
             return 0;
         } else {
 #ifndef SILENT_DETECT
@@ -73,6 +78,100 @@ int32_t chip_detect(uint8_t * restrict const recv,
     printf("timeout ");
 #endif
     return -1;
+}
+
+static uint32_t read_be32(const uint8_t *buf)
+{
+    return ((uint32_t)buf[0] << 24) |
+           ((uint32_t)buf[1] << 16) |
+           ((uint32_t)buf[2] << 8) |
+           (uint32_t)buf[3];
+}
+
+static uint16_t read_be16(const uint8_t *buf)
+{
+    return (uint16_t)(((uint16_t)buf[0] << 8) | (uint16_t)buf[1]);
+}
+
+void chip_print_info(const stc_model_t *model,
+                     const stc_protocol_t *protocol,
+                     const uint8_t *info,
+                     int info_len)
+{
+    uint8_t chip_version = info[17];
+    uint8_t chip_stepping = info[18];
+    uint8_t chip_minor_version = info[22];
+    uint32_t chip_fosc = read_be32(info + protocol->info_pos_fosc);
+
+    printf("MCU type: \e[32m%s\e[0m (ID: 0x%04X)\n", model->name, model->magic_code);
+    printf("Protocol: \e[32m%s\e[0m\n", protocol->name);
+    printf("Memory: total %u B, code %u B, eeprom %u B\n",
+           model->total_flash, model->code_size, model->eeprom_size);
+    printf("F/W version: \e[32m%d.%d.%d%c\e[0m\n",
+           chip_version >> 4, chip_version & 0x0F, chip_minor_version & 0x0F, chip_stepping);
+
+    if (info_len >= 15) {
+        uint16_t isp_cnt = read_be16(info + 13);
+        uint32_t isp_freq = (uint32_t)isp_cnt * MINBAUD;
+        printf("ISP-IRC frequency: \e[32m%.3f MHz\e[0m (%u Hz, count=%u)\n",
+               isp_freq / 1000000.0, isp_freq, isp_cnt);
+    }
+
+    printf("IRC frequency(Hz): ");
+    if (chip_fosc == 0xffffffffU) {
+        printf("\e[32munadjusted\e[0m\n");
+    } else {
+        printf("\e[32m%u\e[0m (%.3f MHz)\n", chip_fosc, chip_fosc / 1000000.0);
+    }
+
+    if (protocol->id == PROTOCOL_STC8GH || protocol->id == PROTOCOL_STC8AF) {
+        if (info_len >= 8) {
+            printf("IRC trim params: IRTRIM=0x%02X, IRCBAND/LIRTRIM=0x%02X, CLKDIV=%u\n",
+                   info[5], info[6], info[7]);
+        }
+        if (info_len >= 25) {
+            uint16_t wkt = read_be16(info + 23);
+            if (wkt != 0xffffU) {
+                printf("Wakeup timer frequency: %.3f KHz (%u Hz)\n", wkt / 1000.0, wkt);
+            } else {
+                printf("Wakeup timer frequency: uncalibrated\n");
+            }
+        }
+        if (info_len >= 13) {
+            printf("Hardware options [8..12]: %02X %02X %02X %02X %02X",
+                   info[8], info[9], info[10], info[11], info[12]);
+            if (info_len >= 17) {
+                printf("  [15..16]: %02X %02X", info[15], info[16]);
+            }
+            printf("\n");
+        }
+        irc_print_presets(protocol, info, info_len);
+    } else {
+        if (info_len >= 5) {
+            printf("ISP-IRC IRTRIM: 0x%02X\n", info[4]);
+        }
+        if (info_len >= 3) {
+            uint16_t wkt = read_be16(info + 1);
+            if (wkt != 0xffffU) {
+                printf("Wakeup timer count/freq: %u (0x%04X)\n", wkt, wkt);
+            }
+        }
+        if (info_len >= 40) {
+            printf("IRC trim params: IRTRIM=0x%02X, IRCBAND=0x%02X\n", info[38], info[39]);
+        }
+        if (info_len >= 38) {
+            printf("Hardware options [35..37]: %02X %02X %02X\n", info[35], info[36], info[37]);
+        }
+    }
+
+    printf("Handshake payload (%d bytes):", info_len);
+    for (int i = 0; i < info_len; i++) {
+        if (i % 16 == 0) {
+            printf("\n  %02X: ", i);
+        }
+        printf("%02X ", info[i]);
+    }
+    printf("\n");
 }
 
 int baudrate_set(const stc_protocol_t * stc_protocol, unsigned int speed, uint8_t *recv)
