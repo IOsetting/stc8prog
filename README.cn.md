@@ -36,6 +36,10 @@ Usage: stc8prog [options]...
   -r, --reset <cmd> [args] ;    command to perform reset or power cycle
   -f, --flash <file>            flash chip with data from hex file
   -e, --erase                   erase the entire chip
+  -i, --info                    detect chip, display full info and exit
+      --irc-mode <mode>         set IRC mode: last, preset, trim
+      --irc-freq <freq>         target IRC frequency (e.g. 24000000, 24M, 11.0592M)
+  -t, --trim-tol <pct>          max dynamic trim error percent (default: 1.0)
   -d, --debug                   enable debug output
   -v, --version                 display version information
 
@@ -43,6 +47,13 @@ Baudrate options:
    4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 500000, 576000,
    921600, 1000000, 1152000, 1500000, 2000000, 2500000, 3000000, 3500000,
    4000000
+```
+
+### 读取芯片信息
+
+在 2400 波特率下握手检测 MCU，打印握手包中的所有解析信息（芯片型号、固件版本、ISP-IRC 频率、当前 IRC 校准参数、唤醒定时器频率、硬件选项字节、出厂预设 IRTRIM 表以及原始握手包数据），随后直接退出，不修改 Flash 和芯片选项。
+```bash
+./stc8prog -p /dev/ttyUSB0 -i
 ```
 
 ### 检查
@@ -72,6 +83,28 @@ Baudrate options:
 使用更高的波特率可以加速烧录
 ```bash
 ./stc8prog -p /dev/ttyUSB0 -s 1152000 -e -f foo.hex
+```
+
+### 设置 IRC 模式与频率
+
+通过 `--irc-mode` 支持三种 IRC 模式：
+
+* `last`：沿用芯片上次调节并保存的 IRC 频率与参数
+* `preset`：使用芯片出厂预校准的 IRTRIM 表（适用于 Bootloader >= 7.3.12 的 STC8G/8H、STC8A/8F），必要时自动选择整数分频系数 `CLKDIV`
+* `trim`：下载前在线动态测频并微调内部 RC 振荡器到目标频率（支持 STC8G/8H、STC8A/8F、STC15B 和 STC15）
+
+`--irc-freq` 支持直接指定 Hz 或带 `K`/`M` 单位（例如 `24000000`、`24M`、`11.0592M`）。可通过 `-t` / `--trim-tol` 指定动态调频允许的最大误差百分比（默认 `1.0`）。
+
+```bash
+# 烧录并使用芯片出厂预设频率（如 24MHz 或 11.0592MHz）
+./stc8prog -p /dev/ttyUSB0 -e -f foo.hex --irc-mode preset --irc-freq 24M
+./stc8prog -p /dev/ttyUSB0 -e -f foo.hex --irc-mode preset --irc-freq 11.0592M
+
+# 烧录并在线动态调节 IRC 到目标频率（最大误差容差 0.5%）
+./stc8prog -p /dev/ttyUSB0 -e -f foo.hex --irc-mode trim --irc-freq 22.1184M -t 0.5
+
+# 烧录并沿用上次调节的 IRC 频率
+./stc8prog -p /dev/ttyUSB0 -e -f foo.hex --irc-mode last
 ```
 
 ## 集成到PlatformIO

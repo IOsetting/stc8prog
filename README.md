@@ -36,6 +36,10 @@ Usage: stc8prog [options]...
   -r, --reset <cmd> [args] ;    command to perform reset or power cycle
   -f, --flash <file>            flash chip with data from hex file
   -e, --erase                   erase the entire chip
+  -i, --info                    detect chip, display full info and exit
+      --irc-mode <mode>         set IRC mode: last, preset, trim
+      --irc-freq <freq>         target IRC frequency (e.g. 24000000, 24M, 11.0592M)
+  -t, --trim-tol <pct>          max dynamic trim error percent (default: 1.0)
   -d, --debug                   enable debug output
   -v, --version                 display version information
 
@@ -43,6 +47,12 @@ Baudrate options:
    4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 500000, 576000,
    921600, 1000000, 1152000, 1500000, 2000000, 2500000, 3000000, 3500000,
    4000000
+```
+
+### Read Chip Info
+Detect the MCU at 2400 baud, print all parsed handshake information (model, firmware version, ISP-IRC frequency, current IRC trim parameters, wakeup timer frequency, hardware option bytes, factory preset IRTRIM table, and raw handshake payload), then exit without modifying flash or options.
+```bash
+./stc8prog -p /dev/ttyUSB0 -i
 ```
 
 ### Check
@@ -71,6 +81,27 @@ Suggest to erase before writing flash
 High baudrate will speed up the writing
 ```bash
 ./stc8prog -p /dev/ttyUSB0 -s 1152000 -e -f foo.hex
+```
+
+### Configure IRC Mode and Frequency
+Three IRC modes are supported via `--irc-mode`:
+
+* `last`: reuse the last trimmed IRC frequency and parameters stored in the chip
+* `preset`: use the chip's factory-calibrated preset IRTRIM table (STC8G/8H and STC8A/8F with bootloader >= 7.3.12), automatically selecting an integer `CLKDIV` if needed
+* `trim`: dynamically measure and trim the internal RC oscillator to the target frequency before flashing (supports STC8G/8H, STC8A/8F, STC15B, and STC15)
+
+`--irc-freq` accepts Hz or `K`/`M` suffixes (e.g. `24000000`, `24M`, `11.0592M`). Use `-t` / `--trim-tol` to set the maximum allowed error percentage for dynamic trimming (default `1.0`).
+
+```bash
+# Flash using a factory preset IRC frequency (e.g. 24MHz or 11.0592MHz)
+./stc8prog -p /dev/ttyUSB0 -e -f foo.hex --irc-mode preset --irc-freq 24M
+./stc8prog -p /dev/ttyUSB0 -e -f foo.hex --irc-mode preset --irc-freq 11.0592M
+
+# Flash and dynamically trim IRC to a target frequency with 0.5% tolerance
+./stc8prog -p /dev/ttyUSB0 -e -f foo.hex --irc-mode trim --irc-freq 22.1184M -t 0.5
+
+# Flash and keep the last trimmed IRC frequency
+./stc8prog -p /dev/ttyUSB0 -e -f foo.hex --irc-mode last
 ```
 
 ## PlatformIO Integration
